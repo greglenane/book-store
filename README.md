@@ -26,7 +26,7 @@ The camera, photo-library picker, and image preview can be reviewed without star
 - Cancel the picker and confirm the app remains usable.
 - Deny camera access and confirm the app explains the required permission.
 
-Book detection runs in the local Python service with a pretrained RF-DETR bookshelf model. Download its weights once using `download_model.py`; they are not included in Git. Detection works with Expo Go and draws boxes on the photo. The current on-device OCR library requires a native development build; text reading is skipped with an explanation in Expo Go. Goodreads matching and recommendations are planned, not implemented.
+Book detection and English text reading run in the local Python service. Download the detector and OCR models once using the setup below; their weights are not included in Git. Both features work in Expo Go without an Apple Developer membership. Goodreads matching and recommendations are planned, not implemented.
 
 ## Development commands
 
@@ -35,7 +35,7 @@ Book detection runs in the local Python service with a pretrained RF-DETR booksh
 - `npm run android`: build and launch Android locally; requires Android development tools.
 - `npm run ios`: build and launch iOS locally; requires macOS and Xcode.
 - `npm run check:deps`: check installed versions against the Expo SDK requirements.
-- `npm test`: run the upload regression tests with Node.js 24. These use Expo's installed multipart encoder, with the native file reader and network transport replaced for testing.
+- `npm test`: run upload and sequential OCR workflow tests with Node.js 24. These use Expo's installed multipart encoder, with native image conversion, file reading, and network transport replaced for testing.
 - `npx expo-doctor`: check project configuration and native-library compatibility.
 - `npx expo export --platform ios --output-dir dist/ios`: verify the iOS JavaScript bundle and Hermes bytecode compile; this does not test device behavior.
 
@@ -66,7 +66,8 @@ The first implemented flow is image intake:
 - preview the selected image
 - upload the full selected image to a local spine-detection API
 - render returned spine boxes over the preview
-- run on-device OCR per detected spine
+- crop each detected spine and send the crop to the local text-reading API
+- display candidate text beside the same numbered box, with progress and cancellation
 
 ## Image processing direction
 
@@ -86,6 +87,7 @@ Set up the Python 3.12 service with [uv](https://docs.astral.sh/uv/) from the re
 uv venv --python 3.12 services/image-processing/.venv-detector
 uv pip install --python services/image-processing/.venv-detector/Scripts/python.exe -r services/image-processing/requirements-dev.txt
 & .\services\image-processing\.venv-detector\Scripts\python.exe services/image-processing/download_model.py
+& .\services\image-processing\.venv-detector\Scripts\python.exe services/image-processing/download_ocr_models.py
 ```
 
 Run the API from the repository root in a separate terminal:
@@ -108,11 +110,34 @@ cd services/image-processing
 
 Set `BOOK_SPINE_BACKEND=yolo` before starting the API to use the resulting `models/book-spine-detector.pt` instead of the pretrained ONNX model.
 
-## OCR development note
+## Text reading (OCR)
 
 Spine detection finds the rectangular region occupied by each book. OCR (optical character recognition) reads text from those regions so titles and authors can later be matched to book records.
 
-Book-spine reading uses `@react-native-ml-kit/text-recognition`, which is a native module. Expo Go can still preview the intake UI, but OCR itself requires a development build.
+Tap **Detect and Read Books**. The app first draws the spine boxes, then sends one JPEG crop at a time to `POST /image-processing/spine-text`. It uses the image dimensions returned by detection so crop coordinates agree with the uploaded photo. EasyOCR runs locally on CPU, tries four whole-crop rotations, selects one coherent reading orientation, and returns candidate text with separate OCR confidence. Titles and authors are not matched to a catalog or inferred from partial words.
+
+Rows appear progressively and retain the numbering of the photo overlay. **Stop Text Reading** aborts the phone's request and stops further crops; detection boxes and completed text remain. An OCR computation already running on the computer may finish its current crop. One unreadable spine does not clear other results. A missing OCR endpoint or model stops further attempts and leaves the detection results available. Choosing a different photo is disabled during a scan to avoid mixing results between images.
+
+Initial model loading and large/angled crops can take several seconds per book; a whole shelf may take minutes. A crop has a 60-second request timeout, separate from the 30-second detector timeout. English is the initial supported recognition language. Stylized lettering, glare, angled boxes, and neighboring books can cause mistakes; confidence is not a guarantee of correct text. The UI shows raw candidates for review rather than claiming book identification. No external inference account is required, and requests do not upload photos to a third-party OCR service. OCR weights must be installed explicitly; the API does not download them during requests.
+
+From `services/image-processing`, review real text on a local photo with:
+
+```powershell
+.\.venv-detector\Scripts\python.exe preview_text.py datasets/book-spines/images/val/10.jpeg --limit 5
+```
+
+The review JSON is saved under the ignored `runs/` directory. To run all backend tests including actual English OCR on generated title/author text in four orientations:
+
+```powershell
+$env:BOOK_STORE_RUN_OCR_INTEGRATION = "1"
+.\.venv-detector\Scripts\python.exe -m pytest tests -q
+```
+
+Normal backend test runs skip those four real-model checks so they remain fast and do not require OCR weights. Real shelf-photo checks are manual validation, not a measured accuracy benchmark.
+
+## Optional native development builds
+
+The old `src/services/spineRecognition.js` ML Kit experiment remains for reference; the app no longer imports it. Native OCR is not required by the current server-based flow.
 
 The `development` profile in `eas.json` prepares an internal iPhone build with a development client. The proposed iOS bundle identifier is `com.greglenane.bookstore`. This configuration is not a compiled or signed app; no cloud build has been submitted.
 
@@ -130,8 +155,6 @@ npm.cmd run start:dev
 
 Follow credential and device-registration prompts in the CLI rather than putting passwords or certificates in the repository. `.easignore` excludes the Python service and local shelf-photo dataset from native build uploads. For a local detection API, copy `.env.example` to `.env.local`, replace the example address with your computer's Wi-Fi IPv4 address, and restart Metro.
 
-Running OCR in the Python service is an alternative that would let Expo Go display recognition results without a custom iPhone build. This alternative is not implemented yet.
-
 Use Android locally with:
 
 ```powershell
@@ -140,9 +163,21 @@ npx expo run:android
 
 On iOS, you will need a macOS build environment to create the native app after adding the module.
 
-## Next steps
+## Next session: tune spine detection and text reading
+
+Requested on November 27, 2026: prioritize improving/tweaking spine detection and OCR in the next session. The current camera and photo-library flow, spine boxes, and local English text reading are working on the iPhone, but recognition quality still needs refinement.
+
+- Review representative photos with manual book counts and expected title/author text before changing settings.
+- Improve missed, duplicate, and partial spine boxes, including angled and crowded shelves.
+- Improve crop accuracy, neighboring-book text leakage, rotation selection, confidence filtering, and title/author readability.
+- Compare quality and reading time against the current baseline; preserve working camera/library uploads, progressive results, cancellation, and failure handling.
+
+Resume with the Python API and Expo running in separate terminals. An old startup message in a log does not confirm that the API is still running; verify `/health` from the phone. Keep OCR output labeled as candidate text until book metadata matching is implemented.
+
+## Later steps
 
 - collect and label shelf photos for a one-class `book_spine` detector
 - train the first `services/image-processing/models/book-spine-detector.pt` model
-- tune detection confidence and per-spine OCR quality on held-out shelf photos
+- review candidate text and tune OCR on held-out shelf photos
+- match title and author candidates to book metadata
 - match detected books against Goodreads history

@@ -28,3 +28,9 @@ This processing is an initial baseline and does not guarantee one correct box pe
 - `BOOK_SPINE_MODEL_VERSION`: custom YOLO model version label. Pretrained ONNX responses identify the fixed upstream revision.
 
 `python preview_detections.py path/to/shelf.jpg` saves an annotated photo and detection JSON under the ignored `runs/previews/` directory for visual review. These are predicted boxes, not ground-truth training labels.
+
+## Local English OCR models
+
+Text reading uses [EasyOCR 1.7.2](https://github.com/JaidedAI/EasyOCR/tree/v1.7.2) (Apache-2.0 code). `python download_ocr_models.py` installs/verifies its standard CRAFT text detector (`craft_mlt_25k.pth`) and English second-generation recognizer (`english_g2.pth`) under ignored `models/ocr/`. These are separate from the bookshelf object detector. EasyOCR's installed model configuration supplies download URLs and integrity checks. Runtime loading has downloads disabled, so a missing or corrupt model produces a setup error rather than a network download during a phone request.
+
+All text inference remains local. See the service README for crop handling, confidence filtering, rotation selection, limitations, and real-model test instructions. The historical native ML Kit module is not part of the active mobile flow.

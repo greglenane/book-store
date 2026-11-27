@@ -32,3 +32,16 @@ class DetectionResponse(BaseModel):
     regions: list[SpineRegion]
     debug: DetectionDebug
 
+
+class TextCandidate(BaseModel):
+    text: str
+    confidence: float = Field(ge=0, le=1)
+    rotation: int
+
+
+class SpineTextResponse(BaseModel):
+    candidates: list[TextCandidate]
+    rawText: str
+    selectedRotation: int | None
+    processingMs: int
+    engine: str = "easyocr-english"

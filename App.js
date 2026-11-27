@@ -1,7 +1,6 @@
 import { StatusBar } from "expo-status-bar";
 import * as ImagePicker from "expo-image-picker";
-import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import {
   Alert,
@@ -13,12 +12,7 @@ import {
   View
 } from "react-native";
 import { detectBookSpines, DETECTION_API_BASE_URL } from "./src/services/spineDetection";
-import {
-  getSpineRecognitionAvailability,
-  recognizeBookSpines
-} from "./src/services/spineRecognition";
-
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+import { readDetectedSpines } from "./src/services/spineText";
 
 const getRenderedImageFrame = (containerLayout, imageSize) => {
   if (!containerLayout?.width || !containerLayout?.height || !imageSize?.width || !imageSize?.height) {
@@ -58,20 +52,6 @@ const resolveImageSize = (uri) =>
     );
   });
 
-const normalizeBoxToSourceCrop = (box, imageSize) => {
-  const originX = Math.floor(clamp(box.x, 0, 0.999) * imageSize.width);
-  const originY = Math.floor(clamp(box.y, 0, 0.999) * imageSize.height);
-  const width = Math.round(clamp(box.width, 0, 1) * imageSize.width);
-  const height = Math.round(clamp(box.height, 0, 1) * imageSize.height);
-
-  return {
-    originX,
-    originY,
-    width: Math.max(1, Math.min(width, imageSize.width - originX)),
-    height: Math.max(1, Math.min(height, imageSize.height - originY))
-  };
-};
-
 const getDetectionBoxStyle = (region, frame) => ({
   left: frame.x + region.box.x * frame.width,
   top: frame.y + region.box.y * frame.height,
@@ -98,6 +78,13 @@ function BookshelfScanner() {
   const [detectedRegions, setDetectedRegions] = useState([]);
   const [spineResults, setSpineResults] = useState([]);
   const [detectionDebug, setDetectionDebug] = useState(null);
+  const scanController = useRef(null);
+  const isBusy = isDetecting || isAnalyzing;
+
+  useEffect(() => () => {
+    scanController.current?.abort();
+    scanController.current = null;
+  }, []);
 
   const resetAnalysis = () => {
     setStatusMessage("");
@@ -176,41 +163,8 @@ function BookshelfScanner() {
     await handlePickResult(result, "library");
   };
 
-  const recognizeRegionText = async (region) => {
-    const sourceCrop = normalizeBoxToSourceCrop(region.box, imageSize);
-    const spineAsset = await manipulateAsync(
-      selectedImage.uri,
-      [{ crop: sourceCrop }],
-      {
-        compress: 0.95,
-        format: SaveFormat.JPEG
-      }
-    );
-
-    const result = await recognizeBookSpines(spineAsset);
-    if (!result.available) {
-      return {
-        ...region,
-        ocrAvailable: false,
-        message: result.reason,
-        textCandidates: [],
-        rawText: ""
-      };
-    }
-
-    return {
-      ...region,
-      ocrAvailable: true,
-      message: result.spines.length
-        ? `Read ${result.spines.length} text candidate${result.spines.length === 1 ? "" : "s"}.`
-        : "No strong text candidates found for this spine.",
-      textCandidates: result.spines,
-      rawText: result.rawText,
-      ocrDebug: result.debug ?? null
-    };
-  };
-
   const handleDetect = async () => {
+    if (scanController.current) return;
     if (!selectedImage) {
       Alert.alert("No image selected", "Choose or capture a shelf photo first.");
       return;
@@ -221,6 +175,8 @@ function BookshelfScanner() {
       return;
     }
 
+    const controller = new AbortController();
+    scanController.current = controller;
     try {
       setIsDetecting(true);
       setIsAnalyzing(false);
@@ -229,8 +185,11 @@ function BookshelfScanner() {
       setSpineResults([]);
       setDetectionDebug(null);
 
-      const detection = await detectBookSpines(selectedImage, selectedImageSource);
+      const detection = await detectBookSpines(selectedImage, selectedImageSource, { signal: controller.signal });
+      if (scanController.current !== controller) return;
       const regions = detection.regions ?? [];
+      const detectedImageSize = detection.image;
+      setImageSize(detectedImageSize);
       setDetectedRegions(regions);
       setDetectionDebug(detection.debug ?? null);
 
@@ -239,39 +198,39 @@ function BookshelfScanner() {
         return;
       }
 
-      const availability = getSpineRecognitionAvailability();
-      if (!availability.available) {
-        setStatusMessage(
-          `Found ${regions.length} book spine${regions.length === 1 ? "" : "s"}. Text reading is not available in Expo Go yet.`
-        );
-        return;
-      }
-
       setIsAnalyzing(true);
-      setStatusMessage(`Detected ${regions.length} spine${regions.length === 1 ? "" : "s"}. Reading text...`);
-
-      const results = [];
-      for (const region of regions) {
-        // OCR depends on native ML Kit and image manipulation, so keep this sequential to reduce memory spikes.
-        // eslint-disable-next-line no-await-in-loop
-        const result = await recognizeRegionText(region);
-        results.push(result);
-        setSpineResults([...results]);
-      }
-
-      setStatusMessage(`Detected and analyzed ${regions.length} spine${regions.length === 1 ? "" : "s"}.`);
+      const pendingRows = regions.map((region) => ({ ...region, textCandidates: [], message: "Waiting to read text." }));
+      setSpineResults(pendingRows);
+      setStatusMessage(`Found ${regions.length} spines. Reading text: 0 of ${regions.length} processed.`);
+      const outcome = await readDetectedSpines({ ...selectedImage, ...detectedImageSize }, regions, {
+        signal: controller.signal,
+        onProgress: (results) => {
+          if (scanController.current !== controller) return;
+          setSpineResults(regions.map((_region, index) => results[index] ?? pendingRows[index]));
+          setStatusMessage(`Reading text: ${results.length} of ${regions.length} spines processed.`);
+        }
+      });
+      if (scanController.current !== controller) return;
+      const unfinishedMessage = outcome.cancelled ? "Not read — cancelled." : "Text reading unavailable.";
+      setSpineResults(regions.map((_region, index) => outcome.results[index] ?? { ...pendingRows[index], message: unfinishedMessage }));
+      const readCount = outcome.results.filter((result) => result.textStatus === "read").length;
+      setStatusMessage(outcome.cancelled
+        ? `Stopped text reading. Kept ${regions.length} spine boxes and completed results.`
+        : outcome.error
+          ? `Found ${regions.length} spines. Text service unavailable: ${outcome.error}`
+          : `Found ${regions.length} spines. Read candidate text on ${readCount}. Please review below.`);
     } catch (error) {
-      setDetectedRegions([]);
-      setSpineResults([]);
-      setDetectionDebug(null);
+      if (scanController.current !== controller) return;
       setStatusMessage(error.message || "Spine detection service unavailable.");
     } finally {
-      setIsDetecting(false);
-      setIsAnalyzing(false);
+      if (scanController.current === controller) {
+        scanController.current = null;
+        setIsDetecting(false);
+        setIsAnalyzing(false);
+      }
     }
   };
 
-  const ocrAvailability = getSpineRecognitionAvailability();
   const previewFrame = getRenderedImageFrame(previewLayout, imageSize);
 
   return (
@@ -281,16 +240,14 @@ function BookshelfScanner() {
         <Text style={styles.eyebrow}>Book discovery from the shelf</Text>
         <Text style={styles.title}>Bookshelf Scanner</Text>
         <Text style={styles.subtitle}>
-          Take or choose a shelf photo, then detect individual book spines before OCR.
+          Take or choose a shelf photo to find book spines and read their text.
         </Text>
         <View style={styles.banner}>
           <Text style={styles.bannerTitle}>Detection service</Text>
           <Text style={styles.bannerText}>{DETECTION_API_BASE_URL}</Text>
           <Text style={[styles.bannerTitle, styles.bannerTitleSecondary]}>Current OCR mode</Text>
           <Text style={styles.bannerText}>
-            {ocrAvailability.available
-              ? "Native ML Kit OCR is available in this build."
-              : ocrAvailability.reason}
+            Text is read on your computer. Candidate text may contain mistakes; check it against the photo.
           </Text>
         </View>
 
@@ -336,10 +293,10 @@ function BookshelfScanner() {
           </View>
 
           <View style={styles.buttonRow}>
-            <Pressable onPress={openCamera} style={[styles.button, styles.primaryButton]}>
+            <Pressable disabled={isBusy} onPress={openCamera} style={[styles.button, styles.primaryButton, isBusy && styles.disabledButton]}>
               <Text style={styles.primaryButtonText}>Take Photo</Text>
             </Pressable>
-            <Pressable onPress={openLibrary} style={[styles.button, styles.secondaryButton]}>
+            <Pressable disabled={isBusy} onPress={openLibrary} style={[styles.button, styles.secondaryButton, isBusy && styles.disabledButton]}>
               <Text style={styles.secondaryButtonText}>Choose Photo</Text>
             </Pressable>
           </View>
@@ -354,9 +311,15 @@ function BookshelfScanner() {
             ]}
           >
             <Text style={styles.uploadButtonText}>
-              {isDetecting || isAnalyzing ? "Detecting and Reading..." : "Detect Book Spines"}
+              {isAnalyzing ? "Reading Text..." : isDetecting ? "Detecting Spines..." : "Detect and Read Books"}
             </Text>
           </Pressable>
+
+          {isAnalyzing ? (
+            <Pressable onPress={() => scanController.current?.abort()} style={[styles.button, styles.cancelButton]}>
+              <Text style={styles.secondaryButtonText}>Stop Text Reading</Text>
+            </Pressable>
+          ) : null}
 
           {statusMessage ? <Text style={styles.statusText}>{statusMessage}</Text> : null}
           {detectionDebug ? (
@@ -374,7 +337,7 @@ function BookshelfScanner() {
                   <Text style={styles.resultIndex}>{index + 1}</Text>
                   <View style={styles.resultContent}>
                     <Text style={styles.resultText}>
-                      Confidence: {Math.round((spine.confidence ?? 0) * 100)}%
+                      Spine detection: {Math.round((spine.confidence ?? 0) * 100)}%
                     </Text>
                     <Text style={styles.resultMeta}>{spine.message}</Text>
                     {spine.textCandidates?.length ? (
@@ -383,12 +346,12 @@ function BookshelfScanner() {
                           key={`${candidate.text}-${candidateIndex}`}
                           style={styles.candidateText}
                         >
-                          {candidate.text}
+                          {candidate.text} · Text confidence: {Math.round(candidate.confidence * 100)}%
                         </Text>
                       ))
                     ) : (
                       <Text style={styles.resultMeta}>
-                        {spine.rawText || "No OCR text returned for this spine."}
+                        {spine.rawText || ""}
                       </Text>
                     )}
                   </View>
@@ -542,6 +505,11 @@ const styles = StyleSheet.create({
   },
   disabledButton: {
     opacity: 0.6
+  },
+  cancelButton: {
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: "#2F6B5D"
   },
   primaryButtonText: {
     color: "#FFFDF9",

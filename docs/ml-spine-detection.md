@@ -4,7 +4,7 @@
 
 The mobile app now calls a working local detection API. Its default backend is the pretrained RF-DETR nano bookshelf model, executed on CPU using ONNX Runtime. Large photos use overlapping crops plus a rotated pass. See [model attribution and configuration](../services/image-processing/models/README.md). The YOLO training scaffold below remains available for later custom training after the local photos are labeled. Pretrained detection does not require those local labels.
 
-Expo Go displays boxes and a detection count. Its missing native OCR module is handled explicitly: text reading is skipped rather than making unsupported OCR calls. Text extraction in the Python service and metadata matching are still future work. Detector output has been checked on local shelf photos; precision and recall have not been measured because those photos are not annotated yet.
+Expo Go displays boxes and then uploads each spine crop to the local EasyOCR endpoint. The computer tries four crop rotations and returns candidate text with OCR confidence; results appear progressively beside the original numbered boxes. Cancellation and per-spine failures preserve completed results and detections. No native OCR module or paid Apple membership is required for this flow. Metadata matching is still future work. Detection and OCR have been checked on local shelf photos; precision and recall have not been measured because those photos are not annotated yet.
 
 ## Direction
 
