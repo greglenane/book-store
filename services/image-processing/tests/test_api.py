@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.main import app
+from app.detector import DetectorUnavailableError
 from app.schemas import DetectionDebug, DetectionResponse, ImageInfo
 
 
@@ -50,3 +51,24 @@ def test_spine_detection_endpoint_rejects_unsupported_upload():
 
     assert response.status_code == 400
 
+
+def test_invalid_image_bytes_are_rejected():
+    client = TestClient(app)
+    response = client.post(
+        "/image-processing/spine-detections",
+        files={"image": ("broken.jpg", b"not a jpeg", "image/jpeg")},
+    )
+    assert response.status_code == 400
+
+
+def test_missing_model_returns_actionable_service_error(monkeypatch):
+    def unavailable(_uploaded):
+        raise DetectorUnavailableError("Run python download_model.py")
+
+    monkeypatch.setattr("app.main.detector.detect", unavailable)
+    response = TestClient(app).post(
+        "/image-processing/spine-detections",
+        files={"image": ("shelf.jpg", make_jpeg(), "image/jpeg")},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Run python download_model.py"

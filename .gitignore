@@ -11,5 +11,13 @@ services/image-processing/datasets/book-spines/labels/
 services/image-processing/models/*.pt
 services/image-processing/runs/
 services/image-processing/.venv/
+services/image-processing/.venv-detector/
+services/image-processing/models/*.onnx
+services/image-processing/models/*.download
 __pycache__/
 .pytest_cache/
+.env*
+!.env.example
+credentials.json
+*.p12
+*.mobileprovision

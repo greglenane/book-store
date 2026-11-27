@@ -2,11 +2,11 @@ import { StatusBar } from "expo-status-bar";
 import * as ImagePicker from "expo-image-picker";
 import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
 import { useState } from "react";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import {
   Alert,
   Image,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -80,6 +80,14 @@ const getDetectionBoxStyle = (region, frame) => ({
 });
 
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <BookshelfScanner />
+    </SafeAreaProvider>
+  );
+}
+
+function BookshelfScanner() {
   const [selectedImage, setSelectedImage] = useState(null);
   const [selectedImageSource, setSelectedImageSource] = useState("library");
   const [imageSize, setImageSize] = useState(null);
@@ -228,6 +236,14 @@ export default function App() {
 
       if (!regions.length) {
         setStatusMessage("No book spines were detected. Try a clearer, straighter shelf photo.");
+        return;
+      }
+
+      const availability = getSpineRecognitionAvailability();
+      if (!availability.available) {
+        setStatusMessage(
+          `Found ${regions.length} book spine${regions.length === 1 ? "" : "s"}. Text reading is not available in Expo Go yet.`
+        );
         return;
       }
 

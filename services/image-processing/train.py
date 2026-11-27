@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from ultralytics import YOLO
+from validate_dataset import validate_dataset
 
 
 ROOT = Path(__file__).resolve().parent
@@ -12,9 +12,23 @@ def main() -> None:
     if not DATASET.exists():
         raise SystemExit(f"Dataset config not found: {DATASET}")
 
+    _, errors = validate_dataset(DATASET.parent)
+    if errors:
+        raise SystemExit("Label the dataset before training:\n" + "\n".join(errors))
+
+    from ultralytics import YOLO
+    import yaml
+
+    # YOLO otherwise resolves a relative `path` against its global datasets directory.
+    config = yaml.safe_load(DATASET.read_text(encoding="utf-8"))
+    config["path"] = str(DATASET.parent.resolve())
+    resolved_dataset = ROOT / "runs" / "book-spines.dataset.yaml"
+    resolved_dataset.parent.mkdir(parents=True, exist_ok=True)
+    resolved_dataset.write_text(yaml.safe_dump(config), encoding="utf-8")
+
     model = YOLO("yolov8n.pt")
     results = model.train(
-        data=str(DATASET),
+        data=str(resolved_dataset),
         epochs=75,
         imgsz=960,
         project=str(ROOT / "runs"),
@@ -30,4 +44,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

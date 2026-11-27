@@ -1,5 +1,11 @@
 # ML Spine Detection Plan
 
+## Prototype status
+
+The mobile app now calls a working local detection API. Its default backend is the pretrained RF-DETR nano bookshelf model, executed on CPU using ONNX Runtime. Large photos use overlapping crops plus a rotated pass. See [model attribution and configuration](../services/image-processing/models/README.md). The YOLO training scaffold below remains available for later custom training after the local photos are labeled. Pretrained detection does not require those local labels.
+
+Expo Go displays boxes and a detection count. Its missing native OCR module is handled explicitly: text reading is skipped rather than making unsupported OCR calls. Text extraction in the Python service and metadata matching are still future work. Detector output has been checked on local shelf photos; precision and recall have not been measured because those photos are not annotated yet.
+
 ## Direction
 
 The next image-processing milestone is object detection for individual book spines. The app should keep mobile capture, library picker, and preview, but the processing pipeline should stop treating the full shelf image as one OCR target.

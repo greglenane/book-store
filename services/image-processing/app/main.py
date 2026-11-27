@@ -1,4 +1,5 @@
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from .detector import DetectorUnavailableError, InvalidImageError, detector, load_uploaded_image
 from .schemas import DetectionResponse
@@ -22,9 +23,8 @@ async def detect_spines(
 
     try:
         uploaded = load_uploaded_image(content, image.content_type)
-        return detector.detect(uploaded)
+        return await run_in_threadpool(detector.detect, uploaded)
     except InvalidImageError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except DetectorUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-
